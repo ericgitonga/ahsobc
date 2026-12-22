@@ -78,4 +78,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 }
 
 $payload = ahsobc_query_headless_gallery($conn['pdo'], $conn['driver'], $_GET);
+$reqEditorToken = (string) ($_SERVER['HTTP_X_EDITOR_TOKEN'] ?? ($_GET['editor_token'] ?? ''));
+if (!ahsobc_verify_editor_token($reqEditorToken) && isset($payload['alumni_profiles']) && is_array($payload['alumni_profiles'])) {
+    foreach ($payload['alumni_profiles'] as &$prof) {
+        if (is_array($prof)) {
+            unset($prof['school_number']);
+        }
+    }
+    unset($prof);
+}
 echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n";
