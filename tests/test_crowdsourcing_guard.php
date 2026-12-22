@@ -111,4 +111,55 @@ $TESTS = [
             }
         }
     },
+    'dpa_privacy_minor_consent_and_pii_purge_guards' => function (): void {
+        if (!is_file(dirname(__DIR__) . '/public/privacy.php')) {
+            throw new \RuntimeException('public/privacy.php must exist for Kenya DPA s.29 compliance');
+        }
+        $guardSrc = (string) file_get_contents(dirname(__DIR__) . '/public/includes/crowdsourcing_guard.php');
+        if (strpos($guardSrc, "'cookie_httponly' => true") === false || strpos($guardSrc, "'cookie_samesite' => 'Strict'") === false) {
+            throw new \RuntimeException('ahsobc_start_secure_session must enforce HttpOnly and SameSite=Strict');
+        }
+
+        // Minor/recent cohort without parental consent must be rejected
+        $recentCohort = (string) ((int) gmdate('Y') - 1);
+        $minorBlocked = ahsobc_validate_crowdsourced_submission([
+            'website_url_hp' => '',
+            'dpa_consent' => '1',
+            'contribution_type' => 'reunions',
+            'submitter_name' => 'David Mwangi',
+            'submitter_email' => 'david@example.org',
+            'dcterms_title' => 'Recent School Cohort Event',
+            'dcterms_type' => 'School Days',
+            'dcterms_temporal' => $recentCohort,
+            'dcterms_subject' => $recentCohort,
+            'dcterms_description' => 'Recent student photograph requiring parental consent.',
+        ]);
+        if ($minorBlocked['valid']) {
+            throw new \RuntimeException('Recent/minor cohort submission without parental consent must be rejected');
+        }
+
+        // Submitter PII purge helper redacts moderated rows older than 90 days
+        $pdo = new \PDO('sqlite::memory:', null, null, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+        ]);
+        $pdo->exec('CREATE TABLE collecting_submissions (id INTEGER PRIMARY KEY, submitter_name TEXT, submitter_email TEXT, moderation_status TEXT, created_at TEXT)');
+        $oldDate = gmdate('c', time() - 120 * 86400);
+        $newDate = gmdate('c', time() - 5 * 86400);
+        $pdo->exec("INSERT INTO collecting_submissions VALUES (1, 'Old Submitter', 'old@example.org', 'approved', '{$oldDate}')");
+        $pdo->exec("INSERT INTO collecting_submissions VALUES (2, 'Recent Submitter', 'new@example.org', 'approved', '{$newDate}')");
+        $pdo->exec("INSERT INTO collecting_submissions VALUES (3, 'Pending Submitter', 'pend@example.org', 'pending_review', '{$oldDate}')");
+        $purged = ahsobc_purge_expired_submitter_pii($pdo, 90);
+        if ($purged !== 1) {
+            throw new \RuntimeException('Expected exactly 1 expired moderated submission purged, got ' . $purged);
+        }
+
+        // gallery_app.php must strip duplicate submitter PII from payload_json and quarantine dpa_takedown
+        $appSrc = (string) file_get_contents(dirname(__DIR__) . '/public/includes/gallery_app.php');
+        if (strpos($appSrc, "unset(\$payloadCopy['submitter_name'], \$payloadCopy['submitter_email'])") === false) {
+            throw new \RuntimeException('gallery_app.php must strip duplicate submitter PII from payload_json');
+        }
+        if (strpos($appSrc, 'quarantined_dpa') === false) {
+            throw new \RuntimeException('gallery_app.php must set moderation_status to quarantined_dpa for takedown requests');
+        }
+    },
 ];

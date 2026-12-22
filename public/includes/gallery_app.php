@@ -138,6 +138,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['ahsobc_col
             $flashErrors = $validation['errors'];
         } else {
             $sanitized = $validation['sanitized'];
+            $payloadCopy = $sanitized;
+            unset($payloadCopy['submitter_name'], $payloadCopy['submitter_email']);
+            $isDpaTakedown = ($sanitized['contribution_type'] === 'dpa_takedown');
+            $moderationStatus = $isDpaTakedown ? 'quarantined_dpa' : 'pending_review';
             $stmtInsert = $pdo->prepare('
                 INSERT INTO collecting_submissions
                 (contribution_type, submitter_name, submitter_email, payload_json, dpa_consent, moderation_status, created_at)
@@ -147,14 +151,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['ahsobc_col
                 ':ctype' => $sanitized['contribution_type'],
                 ':sname' => $sanitized['submitter_name'],
                 ':semail' => $sanitized['submitter_email'],
-                ':payload' => json_encode($sanitized, JSON_UNESCAPED_SLASHES),
+                ':payload' => json_encode($payloadCopy, JSON_UNESCAPED_SLASHES),
                 ':dpa' => 1,
-                ':status' => 'pending_review',
+                ':status' => $moderationStatus,
                 ':created' => gmdate('c'),
             ]);
 
-            $flashSuccess = 'Thank you, ' . htmlspecialchars($sanitized['submitter_name'], ENT_QUOTES, 'UTF-8')
-                . '! Your contribution has been recorded and queued for archivist review.';
+            if ($isDpaTakedown) {
+                $targetItem = (string) ($sanitized['target_item_id'] ?? 'unknown');
+                error_log("[AHSOBC DPA TAKEDOWN] Quarantined submission for item={$targetItem} awaiting DPO/archivist review.");
+                $dpoEmail = trim((string) (getenv('AHSOBC_DPO_EMAIL') ?: ''));
+                if ($dpoEmail !== '' && filter_var($dpoEmail, FILTER_VALIDATE_EMAIL)) {
+                    $safeName = trim((string) preg_replace('/[\r\n<>",;]+/', ' ', (string) $sanitized['submitter_name'])) ?: 'Data Subject';
+                    $subject = '[AHSOBC DPA Takedown] Immediate quarantine: ' . preg_replace('/[\r\n]+/', ' ', $targetItem);
+                    $body = "A Kenya DPA 2019 takedown request has been quarantined.\nItem: {$targetItem}\nFrom: {$safeName}\n";
+                    @mail($dpoEmail, $subject, $body);
+                }
+            }
+
+            $flashSuccess = $isDpaTakedown
+                ? 'Thank you. Your Kenya DPA (2019) takedown request has been quarantined for immediate DPO and archivist review.'
+                : 'Thank you, ' . htmlspecialchars($sanitized['submitter_name'], ENT_QUOTES, 'UTF-8')
+                    . '! Your contribution has been recorded and queued for archivist review.';
         }
     }
 }
@@ -629,7 +647,7 @@ $hasActiveFilter = ($filterDecade !== '' || $filterContext !== '' || $filterHous
                 </div>
                 <label style="display:flex;align-items:flex-start;gap:0.5rem;font-weight:400;font-size:0.78rem;">
                     <input type="checkbox" name="dpa_consent" value="1" required style="margin-top:0.2rem;">
-                    <span><?= htmlspecialchars(AHSOBC_DPA_CONSENT_TEXT, ENT_QUOTES, 'UTF-8') ?></span>
+                    <span><?= htmlspecialchars(AHSOBC_DPA_CONSENT_TEXT, ENT_QUOTES, 'UTF-8') ?> <a href="/privacy.php">Privacy Policy</a></span>
                 </label>
                 <button type="submit" name="ahsobc_collecting_submit" value="1" class="btn-primary">Submit Photograph</button>
             </form>
@@ -739,6 +757,10 @@ $hasActiveFilter = ($filterDecade !== '' || $filterContext !== '' || $filterHous
             </form>
         </div>
     </div>
+
+    <footer style="text-align:center;padding:1.25rem;font-size:0.78rem;color:#666;">
+        <a href="/privacy.php">Privacy Policy (Kenya DPA 2019)</a>
+    </footer>
 
     <script>
         window.AHSOBC_CSRF_TOKEN = <?= json_encode($csrfToken, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;

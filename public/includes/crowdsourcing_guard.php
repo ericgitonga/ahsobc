@@ -11,13 +11,30 @@ require_once __DIR__ . '/cohort_helper.php';
 require_once __DIR__ . '/manifest_validator.php';
 
 /**
+ * Starts a PHP session with hardened cookie flags (HttpOnly, SameSite=Strict,
+ * Secure on HTTPS, strict mode) per Kenya DPA 2019 s.41 & OWASP guidance.
+ */
+function ahsobc_start_secure_session(): void
+{
+    if (session_status() !== PHP_SESSION_NONE || headers_sent()) {
+        return;
+    }
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || ((string) ($_SERVER['SERVER_PORT'] ?? '') === '443');
+    @session_start([
+        'cookie_httponly' => true,
+        'cookie_samesite' => 'Strict',
+        'cookie_secure' => $isHttps,
+        'use_strict_mode' => true,
+    ]);
+}
+
+/**
  * Generates or returns the current session's cryptographic CSRF token.
  */
 function ahsobc_csrf_token(): string
 {
-    if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
-        @session_start();
-    }
+    ahsobc_start_secure_session();
     if (empty($_SESSION['ahsobc_csrf_token']) || !is_string($_SESSION['ahsobc_csrf_token'])) {
         $_SESSION['ahsobc_csrf_token'] = bin2hex(random_bytes(32));
     }
@@ -30,9 +47,7 @@ function ahsobc_csrf_token(): string
 function ahsobc_verify_csrf_token(?string $submittedToken, ?string $expectedToken = null): bool
 {
     if ($expectedToken === null) {
-        if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        ahsobc_start_secure_session();
         $expectedToken = isset($_SESSION['ahsobc_csrf_token']) && is_string($_SESSION['ahsobc_csrf_token'])
             ? $_SESSION['ahsobc_csrf_token']
             : '';
@@ -159,6 +174,12 @@ function ahsobc_validate_crowdsourced_submission(array $post): array
         if (!$faceResult['valid']) {
             $errors = array_merge($errors, $faceResult['errors']);
         } else {
+            $cohortYear = $faceResult['structured']['cohort_year'] ?? null;
+            $minorCutoff = ((int) gmdate('Y')) - 3;
+            $parentalConsent = filter_var($post['parental_consent_confirmed'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if (is_int($cohortYear) && $cohortYear >= $minorCutoff && !$parentalConsent) {
+                $errors[] = 'Submissions identifying recent or potentially minor cohorts require verified parental or legal guardian consent (Kenya DPA 2019 s.33).';
+            }
             $sanitized['target_item_id'] = $targetItemId;
             $sanitized['face_identification'] = $faceResult['structured'];
             $sanitized['formatted_annotation'] = $faceResult['formatted_note'];
@@ -187,6 +208,15 @@ function ahsobc_validate_crowdsourced_submission(array $post): array
         $cohortParsed = ahsobc_parse_cohorts($cohortRaw);
         if (!$cohortParsed['valid']) {
             $errors[] = $cohortParsed['error'] ?? 'Please provide at least one valid AHS Class Cohort year.';
+        } else {
+            $minorCutoff = ((int) gmdate('Y')) - 3;
+            $parentalConsent = filter_var($post['parental_consent_confirmed'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            foreach ($cohortParsed['years'] as $yr) {
+                if ((int) $yr >= $minorCutoff && !$parentalConsent) {
+                    $errors[] = 'Photographs involving recent or potentially minor cohorts require verified parental or legal guardian consent (Kenya DPA 2019 s.33).';
+                    break;
+                }
+            }
         }
 
         $spatial = trim((string) ($post['dcterms_spatial'] ?? ''));
@@ -215,6 +245,24 @@ function ahsobc_validate_crowdsourced_submission(array $post): array
         'sanitized' => $sanitized,
         'errors' => $errors,
     ];
+}
+
+/**
+ * Redacts submitter PII (submitter_name, submitter_email) from moderated collecting_submissions
+ * rows older than $retentionDays days (Kenya DPA 2019 s.39, AHS-06).
+ */
+function ahsobc_purge_expired_submitter_pii(\PDO $pdo, int $retentionDays = 90): int
+{
+    $cutoff = gmdate('c', time() - max(1, $retentionDays) * 86400);
+    $stmt = $pdo->prepare("
+        UPDATE collecting_submissions
+        SET submitter_name = '[purged]', submitter_email = '[purged]'
+        WHERE moderation_status IN ('approved', 'rejected', 'resolved')
+          AND submitter_email <> '[purged]'
+          AND created_at <= :cutoff
+    ");
+    $stmt->execute([':cutoff' => $cutoff]);
+    return $stmt->rowCount();
 }
 
 /**

@@ -35,6 +35,9 @@ require_once __DIR__ . '/includes/config.php';
                 Explore Centennial Photo Gallery
             </a>
         </div>
+        <p style="margin-top:1.25rem;font-size:0.8rem;color:#666;">
+            <a href="/privacy.php">Privacy Policy (Kenya DPA 2019)</a>
+        </p>
     </main>
 </body>
 </html>

@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 adheres to [Semantic Versioning](https://semver.org) (pre-1.0: MINOR = new features/user-facing
 behaviour, PATCH = fixes/docs/housekeeping — see `SKILL.md`).
 
+## [0.6.2] - 2026-12-22
+
+### Security & Kenya DPA 2019
+- Added Section 29 Privacy Policy (`public/privacy.php`) covering controller AHSOBC, archival & Forms A/B/C data, minors protection (s.33), cross-border Angryhosting/GitHub Actions safeguards (s.48), 90-day submitter PII retention (s.39), 7/14-day rights & Form C takedown SLA (ss.26, 40), and ODPC registration note (s.18); linked across `public/index.php` and `gallery_app.php` (closes #31).
+- Hardened PHP session cookie flags (`HttpOnly`, `SameSite=Strict`, `Secure` on HTTPS, `use_strict_mode`) via `ahsobc_start_secure_session()` in `public/includes/crowdsourcing_guard.php` (closes #32).
+- Deduplicated `submitter_name`/`submitter_email` out of `payload_json` before DB insert and added `ahsobc_purge_expired_submitter_pii()` plus `omeka/scripts/purge_submitter_pii.php` (closes #33).
+- Enforced minor-cohort parental consent gate (`cohort >= current_year - 3`), immediate `quarantined_dpa` status + DPO alert logging on Form C `dpa_takedown`, and omitted `school_number` from unauthenticated `GET /api/gallery.php` `alumni_profiles` responses (closes #34).
+
 ## [0.6.1] - 2026-12-22
 
 ### Security
