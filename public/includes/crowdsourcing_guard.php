@@ -55,7 +55,14 @@ function ahsobc_verify_editor_token(?string $providedToken, ?string $configuredT
         ? $configuredToken
         : (string) (getenv('AHSOBC_EDITOR_TOKEN') ?: '');
     if ($expected === '') {
-        return true;
+        if (
+            $configuredToken === null
+            && getenv('AHSOBC_ALLOW_LOCAL_EDITOR_BYPASS') === '1'
+            && in_array((string) ($_SERVER['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
+        ) {
+            return true;
+        }
+        return false;
     }
     $candidate = trim((string) $providedToken);
     if ($candidate === '') {
