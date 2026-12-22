@@ -72,6 +72,12 @@ $TESTS = [
         if (ahsobc_verify_editor_token('wrong-key', 'secret-archivist-key')) {
             throw new \RuntimeException('Expected mismatched editor token to fail verification');
         }
+        if (ahsobc_verify_editor_token('any-key', '')) {
+            throw new \RuntimeException('Editor token guard must fail closed when configured token is empty');
+        }
+        if (ahsobc_verify_editor_token('', '')) {
+            throw new \RuntimeException('Editor token guard must fail closed when both tokens are empty');
+        }
 
         // Verify Kenya DPA 2019 Takedown submission (Issue #17)
         $takedown = ahsobc_validate_crowdsourced_submission([

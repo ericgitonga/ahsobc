@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 adheres to [Semantic Versioning](https://semver.org) (pre-1.0: MINOR = new features/user-facing
 behaviour, PATCH = fixes/docs/housekeeping — see `SKILL.md`).
 
+## [0.6.1] - 2026-12-22
+
+### Security
+- Replaced unpinned `SamKirkland/FTP-Deploy-Action@v4.3.5` with verified Python `ftplib.FTP_TLS` and bundled `.github/certs/letsencrypt_geny_intermediates.pem`, SHA-pinned actions, and `permissions: contents: read` in `.github/workflows/deploy-ftp.yml` (closes #25).
+- Changed `ahsobc_verify_editor_token()` in `public/includes/crowdsourcing_guard.php` to fail closed when `AHSOBC_EDITOR_TOKEN` is unset, restricting bypass strictly to loopback local E2E runs via `AHSOBC_ALLOW_LOCAL_EDITOR_BYPASS=1` in `.github/workflows/e2e.yml` (closes #27).
+- Added `.github/dependabot.yml` for weekly GitHub Actions CVE monitoring (closes #26).
+- Added regression tests in `tests/test_crowdsourcing_guard.php` and `tests/test_placeholder.php`.
+
 ## [0.6.0] - 2026-10-23
 
 ### Removed

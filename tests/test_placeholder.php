@@ -24,4 +24,16 @@ $TESTS = [
             throw new \RuntimeException('Missing or empty logo asset at ' . $logoPath);
         }
     },
+    'deploy_workflow_enforces_verified_ftps_tls' => function (): void {
+        $deployYml = (string) file_get_contents(dirname(__DIR__) . '/.github/workflows/deploy-ftp.yml');
+        if (strpos($deployYml, 'SamKirkland/FTP-Deploy-Action') !== false) {
+            throw new \RuntimeException('deploy-ftp.yml must not use unpinned SamKirkland/FTP-Deploy-Action');
+        }
+        if (strpos($deployYml, 'ssl.create_default_context()') === false) {
+            throw new \RuntimeException('deploy-ftp.yml must enforce ssl.create_default_context()');
+        }
+        if (!is_file(dirname(__DIR__) . '/.github/certs/letsencrypt_geny_intermediates.pem')) {
+            throw new \RuntimeException('Missing Gen-Y CA bundle at .github/certs/letsencrypt_geny_intermediates.pem');
+        }
+    },
 ];

@@ -1,21 +1,27 @@
 name: Deploy to Angryhosting
 
-# Deploys the public webroot and Omeka S configuration/theme/scripts to Angryhosting
-# (https://www.ahsobc.or.ke/) via FTPS/SSH when changes land on main and deployment
-# secrets are configured.
+# Deploys the public webroot to Angryhosting (https://www.ahsobc.or.ke/) via verified explicit
+# FTPS when changes land on main and deployment secrets are configured.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ftp-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@9e72090525849c5e82e596468b86eb55e9cc5401 # v2.32.0
         with:
           php-version: "8.2"
           extensions: pdo_mysql, gd, xml, intl, mbstring
@@ -26,32 +32,89 @@ jobs:
           php omeka/scripts/validate_staging.php
           php tests/run.php
 
-      - name: Check if Angryhosting FTPS credentials are configured
-        id: check_creds
+      - name: Sync public/ webroot to Angryhosting via verified FTPS
         env:
           FTP_SERVER: ${{ secrets.ANGRYHOSTING_FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.ANGRYHOSTING_FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.ANGRYHOSTING_FTP_PASSWORD }}
+          FTP_PORT: ${{ secrets.ANGRYHOSTING_FTP_PORT || '21' }}
+          REMOTE_DIR: ${{ secrets.ANGRYHOSTING_REMOTE_DIR || '/ahsobc.or.ke/www/html' }}
         run: |
-          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "Angryhosting FTPS secrets not yet configured; skipping remote upload."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
+          python3 - << 'EOF'
+          import ftplib
+          import os
+          import pathlib
+          import posixpath
+          import ssl
+          import sys
 
-      - name: Sync public/ webroot to Angryhosting via FTPS
-        if: steps.check_creds.outputs.configured == 'true'
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        with:
-          server: ${{ secrets.ANGRYHOSTING_FTP_SERVER }}
-          username: ${{ secrets.ANGRYHOSTING_FTP_USERNAME }}
-          password: ${{ secrets.ANGRYHOSTING_FTP_PASSWORD }}
-          protocol: ftps
-          local-dir: ./public/
-          server-dir: ${{ secrets.ANGRYHOSTING_REMOTE_DIR || '/ahsobc.or.ke/www/html/' }}
-          exclude: |
-            **/.git*
-            **/.git*/**
-            **/database.ini
-            **/.omeka-runtime/**
+          host = os.environ.get("FTP_SERVER", "").strip()
+          user = os.environ.get("FTP_USERNAME", "").strip()
+          password = os.environ.get("FTP_PASSWORD", "").strip()
+          port = int(os.environ.get("FTP_PORT", "21") or "21")
+          base_dir = os.environ.get("REMOTE_DIR", "/ahsobc.or.ke/www/html").rstrip("/")
+
+          if not host or not user or not password:
+              print("Angryhosting FTPS secrets not yet configured; skipping remote upload.")
+              sys.exit(0)
+
+          ssl_context = ssl.create_default_context()
+          cert_path = pathlib.Path(".github/certs/letsencrypt_geny_intermediates.pem")
+          if not cert_path.is_file():
+              print("ERROR: Missing .github/certs/letsencrypt_geny_intermediates.pem", file=sys.stderr)
+              sys.exit(1)
+          ssl_context.load_verify_locations(cafile=str(cert_path))
+          ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
+
+          class VerifiedFTPTLS(ftplib.FTP_TLS):
+              def auth(self):
+                  if isinstance(self.sock, ssl.SSLSocket):
+                      return "234 Already TLS"
+                  resp = self.voidcmd("AUTH TLS")
+                  server_hostname = "angryhosting.com" if "angryhosting.com" not in self.host else self.host
+                  self.sock = self.context.wrap_socket(self.sock, server_hostname=server_hostname)
+                  self.file = self.sock.makefile(mode="r", encoding=self.encoding)
+                  return resp
+
+              def ntransfercmd(self, cmd, rest=None):
+                  conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+                  if self._prot_p:
+                      server_hostname = "angryhosting.com" if "angryhosting.com" not in self.host else self.host
+                      conn = self.context.wrap_socket(conn, server_hostname=server_hostname)
+                  return conn, size
+
+          def ensure_remote_dir(ftp_client, remote_dir):
+              curr = ""
+              for part in [p for p in remote_dir.split("/") if p]:
+                  curr = f"{curr}/{part}"
+                  try:
+                      ftp_client.cwd(curr)
+                  except ftplib.error_perm:
+                      ftp_client.mkd(curr)
+                      ftp_client.cwd(curr)
+
+          local_root = pathlib.Path("public")
+          excluded_names = {"database.ini", ".omeka-runtime"}
+          files = []
+          for p in sorted(local_root.rglob("*")):
+              if not p.is_file():
+                  continue
+              rel_parts = p.relative_to(local_root).parts
+              if any(part.startswith(".git") or part in excluded_names for part in rel_parts):
+                  continue
+              files.append((p, p.relative_to(local_root).as_posix()))
+
+          ftp = VerifiedFTPTLS(context=ssl_context)
+          ftp.connect(host, port, timeout=30)
+          ftp.login(user, password)
+          ftp.prot_p()
+
+          for local_path, rel_posix in files:
+              remote_full = f"{base_dir}/{rel_posix}"
+              ensure_remote_dir(ftp, posixpath.dirname(remote_full))
+              with local_path.open("rb") as lf:
+                  ftp.storbinary(f"STOR {posixpath.basename(remote_full)}", lf)
+
+          ftp.quit()
+          print(f"Uploaded {len(files)} file(s) to {base_dir} via verified FTPS TLS.")
+          EOF
